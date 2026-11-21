@@ -1,0 +1,8 @@
+# Version pins applied on top of requirements.txt when building the Docker image
+# (pip install -r requirements.txt -c constraints.txt). requirements.txt itself
+# is unchanged.
+#
+# mcp 2.x renamed Tool.inputSchema to input_schema, which breaks
+# mcp_server/schemas.py:export_tool_specs() and so every /chat request.
+# 1.30.0 is the version tested in .venv.
+mcp==1.30.0
