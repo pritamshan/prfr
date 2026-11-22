@@ -138,3 +138,88 @@ INSERT INTO issues (id, customer_id, title, description, status, severity, prior
    'Winter scarves shipped with misprinted price hang-tags. Resolved after re-tagging.',
    'Closed', 'Low', 'P4', 'Production', 'production@prfr.example',
    NULL, now() - interval '12 days', now() - interval '6 days', now() - interval '6 days');
+
+
+-- ---------------------------------------------------------------------------
+-- Issue updates (oldest first per issue)
+-- ---------------------------------------------------------------------------
+INSERT INTO issue_updates (id, issue_id, author, author_role, update_type, content, created_at) VALUES
+  -- Seam splitting (Lanternfield)
+  ('f0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 'Jack Turner', 'support_user', 'status_change',
+   'Issue logged after the Lanternfield quality team flagged split seams on autumn chinos in several stores.', now() - interval '26 hours'),
+  ('f0000000-0000-4000-8000-000000000002', 'e0000000-0000-4000-8000-000000000001', 'qa-lead', 'engineer', 'investigation',
+   'Returned samples show a broken overlock seam on the seat panel. All samples trace back to one cutting batch.', now() - interval '22 hours'),
+  ('f0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000001', 'Jack Turner', 'support_user', 'customer_update',
+   'Lanternfield told that a containment plan is being prepared and store stock is being checked.', now() - interval '18 hours'),
+  ('f0000000-0000-4000-8000-000000000004', 'e0000000-0000-4000-8000-000000000001', 'qa-lead', 'engineer', 'investigation',
+   'Root cause narrowed to a sewing line that ran with worn needles for two shifts. Remaining warehouse units are on hold.', now() - interval '14 hours'),
+
+  -- Container held at port (Lanternfield)
+  ('f0000000-0000-4000-8000-000000000005', 'e0000000-0000-4000-8000-000000000002', 'Jack Turner', 'support_user', 'status_change',
+   'Delay logged after Lanternfield flagged that the holiday basics replenishment missed its ETA.', now() - interval '15 hours'),
+  ('f0000000-0000-4000-8000-000000000006', 'e0000000-0000-4000-8000-000000000002', 'logistics', 'operations', 'investigation',
+   'Container selected for customs inspection at the port. Rail transfer to the distribution centre is on hold.', now() - interval '11 hours'),
+  ('f0000000-0000-4000-8000-000000000007', 'e0000000-0000-4000-8000-000000000002', 'Jack Turner', 'support_user', 'customer_update',
+   'Customer told that expedited trucking from the port is being priced to protect the floor-set date.', now() - interval '8 hours'),
+
+  -- Missing ASNs (Saltmarsh)
+  ('f0000000-0000-4000-8000-000000000008', 'e0000000-0000-4000-8000-000000000004', 'Jack Turner', 'support_user', 'status_change',
+   'Saltmarsh escalated missing advance ship notices after their receiving team could not schedule labour.', now() - interval '12 hours'),
+  ('f0000000-0000-4000-8000-000000000009', 'e0000000-0000-4000-8000-000000000004', 'logistics', 'operations', 'investigation',
+   'The three pallets were booked by hand outside the warehouse system, so no ASN was generated. Documents are being rebuilt from pick tickets.', now() - interval '9 hours'),
+
+  -- RFID read failures (Fern & Fable)
+  ('f0000000-0000-4000-8000-000000000010', 'e0000000-0000-4000-8000-000000000006', 'Jack Turner', 'support_user', 'status_change',
+   'Fern & Fable reported trail jackets failing RFID reads at store receiving.', now() - interval '10 hours'),
+  ('f0000000-0000-4000-8000-000000000011', 'e0000000-0000-4000-8000-000000000006', 'rfid-team', 'engineer', 'investigation',
+   'A label printer profile change encoded the wrong tag header on one style range.', now() - interval '7 hours'),
+
+  -- Zipper failures (Copperline)
+  ('f0000000-0000-4000-8000-000000000012', 'e0000000-0000-4000-8000-000000000007', 'Jack Turner', 'support_user', 'status_change',
+   'Copperline raised a critical quality complaint about zipper failures on insulated parkas.', now() - interval '9 hours'),
+  ('f0000000-0000-4000-8000-000000000013', 'e0000000-0000-4000-8000-000000000007', 'qa-lead', 'engineer', 'investigation',
+   'Failures cluster in one zipper supplier lot received last month. Samples are being pulled from the distribution centre.', now() - interval '6 hours'),
+  ('f0000000-0000-4000-8000-000000000014', 'e0000000-0000-4000-8000-000000000007', 'Jack Turner', 'support_user', 'customer_update',
+   'Copperline informed that a containment decision is expected within the hour.', now() - interval '3 hours'),
+
+  -- Carton shortfall (Sunreach)
+  ('f0000000-0000-4000-8000-000000000015', 'e0000000-0000-4000-8000-000000000009', 'Jack Turner', 'support_user', 'status_change',
+   'Sunreach logged a nine-carton shortfall on its swimwear order after receipt reconciliation.', now() - interval '8 hours'),
+  ('f0000000-0000-4000-8000-000000000016', 'e0000000-0000-4000-8000-000000000009', 'fulfillment', 'operations', 'investigation',
+   'The carrier pickup scan shows nine fewer cartons than the pick list. Dock camera footage is being reviewed.', now() - interval '5 hours'),
+
+  -- Lapel stitching (Marlowe)
+  ('f0000000-0000-4000-8000-000000000017', 'e0000000-0000-4000-8000-000000000011', 'Jack Turner', 'support_user', 'status_change',
+   'Marlowe Tailoring House reported lapel stitching coming loose during customer fittings.', now() - interval '7 hours'),
+  ('f0000000-0000-4000-8000-000000000018', 'e0000000-0000-4000-8000-000000000011', 'qa-lead', 'engineer', 'investigation',
+   'Stitch density for one production week is below specification. Machine settings are being audited.', now() - interval '4 hours'),
+
+  -- Closed hang-tag issue (Lanternfield)
+  ('f0000000-0000-4000-8000-000000000019', 'e0000000-0000-4000-8000-000000000015', 'production', 'operations', 'resolution',
+   'Re-tagging finished and every affected scarf was corrected before the final shipment left the warehouse.', now() - interval '6 days');
+
+
+-- ---------------------------------------------------------------------------
+-- Next actions
+-- ---------------------------------------------------------------------------
+INSERT INTO next_actions (id, issue_id, action_text, rationale, status, created_by, assigned_to, due_at, created_at, updated_at) VALUES
+  ('d0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001',
+   'Pull remaining autumn chino stock from sale and approve replacement units for Lanternfield.',
+   'The defect is visible to shoppers and will spread if the remaining units are not contained now.',
+   'Pending', 'james@prfr.example', 'qa-lead@prfr.example', now() + interval '1 hour', now() - interval '13 hours', now() - interval '13 hours'),
+  ('d0000000-0000-4000-8000-000000000002', 'e0000000-0000-4000-8000-000000000002',
+   'Book expedited trucking from the port and send Lanternfield a revised delivery date.',
+   'The delay threatens the holiday floor set and needs a logistics recovery plan.',
+   'Pending', 'james@prfr.example', 'logistics@prfr.example', now() + interval '3 hours', now() - interval '7 hours', now() - interval '7 hours'),
+  ('d0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000007',
+   'Quarantine the suspect zipper lot and send Copperline a containment update.',
+   'Copperline has a critical quality issue on premium outerwear and needs immediate containment.',
+   'Pending', 'james@prfr.example', 'qa-lead@prfr.example', now() + interval '45 minutes', now() - interval '2 hours', now() - interval '2 hours'),
+  ('d0000000-0000-4000-8000-000000000004', 'e0000000-0000-4000-8000-000000000009',
+   'Reconcile carton counts with the carrier and confirm whether this is a short-ship or a dock loss.',
+   'Sunreach cannot close receipt of the swimwear order until the carton gap is explained.',
+   'Pending', 'james@prfr.example', 'fulfillment@prfr.example', now() + interval '2 hours', now() - interval '4 hours', now() - interval '4 hours'),
+  ('d0000000-0000-4000-8000-000000000005', 'e0000000-0000-4000-8000-000000000011',
+   'Inspect the full jacket lot and agree a repair or replacement plan with Marlowe Tailoring House.',
+   'Loose lapel stitching points to a production quality gap that could reach more stores.',
+   'Pending', 'james@prfr.example', 'qa-lead@prfr.example', now() + interval '4 hours', now() - interval '3 hours', now() - interval '3 hours');
