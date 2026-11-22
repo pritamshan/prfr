@@ -101,3 +101,87 @@ CREATE TABLE tool_call_logs (
   error_message   TEXT,
   created_at      TIMESTAMP DEFAULT now()
 );
+
+-- One row per completed chat turn.
+CREATE TABLE agent_traces (
+  id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id         TEXT,
+  request_id         TEXT NOT NULL,
+  user_id            TEXT,
+  user_query         TEXT,
+  agent_response     TEXT,
+  tools_used         JSONB,
+  role_checked       TEXT,
+  grounding_sources  JSONB,
+  latency_ms         INT,
+  created_at         TIMESTAMP DEFAULT now()
+);
+
+-- One row per chat session. session_id is the conflict target of the
+-- INSERT ... ON CONFLICT (session_id) upsert in ensure_session().
+CREATE TABLE agent_sessions (
+  session_id        TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL,
+  user_email        TEXT NOT NULL,
+  user_role         TEXT NOT NULL,
+  department        TEXT NOT NULL,
+  started_at        TIMESTAMP NOT NULL DEFAULT now(),
+  ended_at          TIMESTAMP NULL,
+  last_activity_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+
+-- One row per model call, with token usage and computed cost.
+-- Must reference an existing session (the /chat route creates it first).
+CREATE TABLE llm_call_logs (
+  id                           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id                   TEXT NOT NULL REFERENCES agent_sessions(session_id),
+  request_id                   TEXT NOT NULL,
+  user_id                      TEXT NOT NULL,
+  user_email                   TEXT NOT NULL,
+  user_role                    TEXT NOT NULL,
+  model_name                   TEXT NOT NULL,
+  purpose                      TEXT NOT NULL,
+  input_tokens                 INT NOT NULL,
+  output_tokens                INT NOT NULL,
+  cache_creation_input_tokens  INT NOT NULL DEFAULT 0,
+  cache_read_input_tokens      INT NOT NULL DEFAULT 0,
+  total_tokens                 INT NOT NULL,
+  cost_usd                     NUMERIC(12, 6) NOT NULL DEFAULT 0,
+  created_at                   TIMESTAMP NOT NULL DEFAULT now()
+);
+
+-- Every failure path (auth, api, tool, rbac, llm, agent) lands here.
+-- session_id is optional because login failures have no session yet.
+CREATE TABLE error_logs (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id     TEXT,
+  request_id     TEXT,
+  user_id        TEXT,
+  user_email     TEXT,
+  user_role      TEXT,
+  department     TEXT,
+  error_scope    TEXT NOT NULL,
+  error_message  TEXT NOT NULL,
+  error_details  JSONB,
+  created_at     TIMESTAMP NOT NULL DEFAULT now()
+);
+
+
+-- ---------------------------------------------------------------------------
+-- Indexes for the admin observability views (filter by session, newest first)
+-- ---------------------------------------------------------------------------
+
+CREATE INDEX idx_tool_call_logs_session_created_at
+  ON tool_call_logs(session_id, created_at DESC);
+
+CREATE INDEX idx_agent_traces_session_created_at
+  ON agent_traces(session_id, created_at DESC);
+
+CREATE INDEX idx_llm_call_logs_session_created_at
+  ON llm_call_logs(session_id, created_at DESC);
+
+CREATE INDEX idx_error_logs_session_created_at
+  ON error_logs(session_id, created_at DESC);
+
+CREATE INDEX idx_error_logs_scope_created_at
+  ON error_logs(error_scope, created_at DESC);
