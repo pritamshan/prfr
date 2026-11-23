@@ -1,0 +1,77 @@
+{
+  "realm": "prfr",
+  "enabled": true,
+  "accessTokenLifespan": 3600,
+  "ssoSessionIdleTimeout": 7200,
+  "ssoSessionMaxLifespan": 7200,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "bruteForceProtected": false,
+  "clients": [
+    {
+      "clientId": "prfr-assistant",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "prfr-secret",
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["*"],
+      "webOrigins": ["*"]
+    }
+  ],
+  "roles": {
+    "realm": [
+      { "name": "sales_user", "composite": false },
+      { "name": "support_user", "composite": false },
+      { "name": "admin", "composite": false }
+    ]
+  },
+  "users": [
+    {
+      "username": "kate",
+      "email": "kate@prfr.example",
+      "firstName": "Kate",
+      "lastName": "Wood",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "realmRoles": ["sales_user"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    },
+    {
+      "username": "emma",
+      "email": "emma@prfr.example",
+      "firstName": "Emma",
+      "lastName": "Brooks",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "realmRoles": ["sales_user"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    },
+    {
+      "username": "jack",
+      "email": "jack@prfr.example",
+      "firstName": "Jack",
+      "lastName": "Turner",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "realmRoles": ["support_user"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    },
+    {
+      "username": "james",
+      "email": "james@prfr.example",
+      "firstName": "James",
+      "lastName": "Miller",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "realmRoles": ["admin"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    }
+  ]
+}
