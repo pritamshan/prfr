@@ -129,3 +129,168 @@ async def _query_client_rows(
         token_globs,
         cap,
     )
+
+
+async def find_clients(
+    query: str,
+    db_pool: asyncpg.Pool,
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Find customers by partial or approximate name.
+
+    Sales users only see customers they own; other roles search everyone.
+    Only `customer_id` and `name` come back, so the model can follow up with
+    the exact stored name.
+
+    Args:
+        query: Partial or approximate customer name.
+        db_pool: Shared asyncpg pool.
+        user_role: Caller's role (drives the ownership filter).
+        user_email: Caller's email; required for `sales_user`.
+
+    Returns:
+        `matches` (list of `{customer_id, name}`) with an optional `message`,
+        or an `error` when sales user context is missing.
+    """
+    globs = _fuzzy_globs(query)
+    if not globs:
+        return {"matches": [], "message": "Please provide part of the customer name to search."}
+
+    async with db_pool.acquire() as link:
+        if user_role == "sales_user":
+            if not user_email:
+                return {"error": "Missing authenticated user context for sales ownership checks."}
+            db_rows = await _query_client_rows(
+                link,
+                select_list="id::text AS customer_id, name",
+                ask_text=query,
+                steward_email=user_email,
+            )
+        else:
+            db_rows = await _query_client_rows(
+                link,
+                select_list="id::text AS customer_id, name",
+                ask_text=query,
+            )
+    if not db_rows:
+        return {"matches": [], "message": f"No clients found matching '{query}'"}
+    return {"matches": [dict(rec) for rec in db_rows]}
+
+
+async def my_clients(
+    db_pool: asyncpg.Pool,
+    user_role: str | None = None,
+    user_email: str | None = None,
+    account_owner_email: str | None = None,
+) -> dict:
+    """List the accounts a sales user owns, or an admin-chosen owner's accounts.
+
+    Support users are refused. Sales users always get their own accounts.
+    Admins may filter by `account_owner_email`; without it they get every
+    customer (first 20 by name).
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        user_role: Caller's role.
+        user_email: Caller's email (the owner filter for `sales_user`).
+        account_owner_email: Optional owner filter for admins.
+
+    Returns:
+        `customers`, `count` and `account_owner_email` ("all" when not
+        filtered), or an `error`.
+    """
+    if user_role == "support_user":
+        return {
+            "error": (
+                "Support users cannot access customer account lists. "
+                "They can only access issue data plus minimal customer routing context."
+            )
+        }
+
+    if user_role == "sales_user":
+        if not user_email:
+            return {"error": "Missing authenticated user context for sales ownership checks."}
+        steward_email = user_email
+    else:
+        steward_email = account_owner_email
+
+    async with db_pool.acquire() as link:
+        if steward_email:
+            db_rows = await link.fetch(
+                """
+                SELECT id::text AS customer_id, name, tier, region, contract_status
+                FROM customers
+                WHERE account_owner_email = $1
+                ORDER BY name
+                """,
+                steward_email,
+            )
+        else:
+            db_rows = await link.fetch(
+                """
+                SELECT id::text AS customer_id, name, tier, region, contract_status
+                FROM customers
+                ORDER BY name
+                LIMIT 20
+                """
+            )
+
+    return {
+        "customers": [dict(db_row) for db_row in db_rows],
+        "count": len(db_rows),
+        "account_owner_email": steward_email or "all",
+    }
+
+
+async def client_dossier(
+    customer_name: str,
+    db_pool: asyncpg.Pool,
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Return a customer's full profile, looked up by (near-)exact name.
+
+    Sales users additionally get an access-denied error for customers they
+    do not own.
+
+    Args:
+        customer_name: Customer name, ideally the exact stored one.
+        db_pool: Shared asyncpg pool.
+        user_role: Caller's role.
+        user_email: Caller's email (ownership check for `sales_user`).
+
+    Returns:
+        The profile without `account_owner_email`, or an `error` when there
+        is no match, more than one match, or no access.
+    """
+    async with db_pool.acquire() as link:
+        db_rows = await _query_client_rows(
+            link,
+            select_list="""
+                id::text AS customer_id, name, tier, industry,
+                account_owner, account_owner_email, contract_status, region,
+                renewal_date::text AS renewal_date
+            """,
+            ask_text=customer_name,
+            steward_email=user_email if user_role == "sales_user" else None,
+            cap=2,
+        )
+    if not db_rows:
+        return {"error": f"No client named '{customer_name}' found. Use search_customers to find the exact name."}
+    if len(db_rows) > 1:
+        return {
+            "error": (
+                f"Multiple customers matched '{customer_name}'. "
+                "Use search_customers first and then pass the exact stored customer name."
+            )
+        }
+    db_row = db_rows[0]
+    if user_role == "sales_user" and db_row["account_owner_email"] != user_email:
+        return {
+            "error": (
+                f"You do not have access to customer '{customer_name}'. "
+                "Sales users can only access customers assigned to them."
+            )
+        }
+    return _scrub_client_row(db_row)
