@@ -245,3 +245,150 @@ async def _fetch_ticket_context(ticket_ref: str, pool_ref: asyncpg.Pool | None) 
             ticket_ref,
         )
     return dict(db_row) if db_row else {}
+
+
+def _categorise_ticket(ticket_context: dict, ticket_digest: str) -> str:
+    """Put an issue into one domain for the fallback recommendation.
+
+    Title, description, summary and owner team are joined into one
+    lower-case string and checked against each domain's keywords, with the
+    owner team as an alternative signal. Domains are tried in the order
+    quality → logistics → order_accuracy → labeling; the first hit wins.
+
+    Args:
+        ticket_context: Issue fields (`owner_team`, `title`, `description`).
+        ticket_digest: Short description of where the issue stands.
+
+    Returns:
+        `quality`, `logistics`, `order_accuracy`, `labeling`, or `general`.
+    """
+    steward_team = (ticket_context.get("owner_team") or "").lower()
+    merged = " ".join(
+        filter(
+            None,
+            [
+                ticket_context.get("title"),
+                ticket_context.get("description"),
+                ticket_digest,
+                steward_team,
+            ],
+        )
+    ).lower()
+
+    if steward_team in {"quality assurance", "production"} or _mentions_any(merged, _QUALITY_TERMS):
+        return "quality"
+    if steward_team in {"logistics", "warehouse", "fulfillment"} or _mentions_any(merged, _SHIPPING_TERMS):
+        return "logistics"
+    if steward_team in {"operations"} or _mentions_any(merged, _ORDER_PRECISION_TERMS):
+        return "order_accuracy"
+    if steward_team in {"rfid engineering", "compliance", "packaging"} or _mentions_any(merged, _LABEL_TERMS):
+        return "labeling"
+    return "general"
+
+
+def _mentions_any(wording: str, term_set: set[str]) -> bool:
+    """True when any keyword occurs inside `text`."""
+    return any(term in wording for term in term_set)
+
+
+def _backup_steward_for_bucket(bucket: str) -> str:
+    """Default owner email for a domain from `_categorise_ticket`.
+
+    Args:
+        bucket: The classified domain.
+
+    Returns:
+        The fallback owner's email.
+    """
+    backup = {
+        "quality": "qa-lead@prfr.example",
+        "logistics": "logistics@prfr.example",
+        "order_accuracy": "ops@prfr.example",
+        "labeling": "compliance@prfr.example",
+        "general": "support-manager@prfr.example",
+    }
+    return backup[bucket]
+
+
+def _compose_area_step(*, bucket: str, hazard_level: str, ticket_context: dict) -> str:
+    """Write the fallback's recommended action for a domain.
+
+    Args:
+        bucket: The classified domain.
+        hazard_level: `Low`/`Medium`/`High`/`Critical`; sets the time window in the text.
+        ticket_context: Issue fields (`customer_name`, `title`).
+
+    Returns:
+        The recommended action sentence.
+    """
+    client = ticket_context.get("customer_name", "the customer")
+    heading = ticket_context.get("title", "this issue")
+    # Time window added to the action, by risk level.
+    gravity_span_text = {
+        "Critical": "within 1 hour",
+        "High": "within 4 hours",
+        "Medium": "within 1 business day",
+        "Low": "within 3 business days",
+    }.get(hazard_level, "within 1 business day")
+
+    if bucket == "quality":
+        return (
+            f"Contain {heading} for {client}: quarantine remaining inventory or supplier lots, "
+            f"confirm impacted units and stores, and approve a repair, replacement, or pullback plan {gravity_span_text}."
+        )
+    if bucket == "logistics":
+        return (
+            f"Recover the shipment flow for {client}: reconcile carrier and warehouse status, "
+            f"restore missing paperwork or ETA clarity, and send the customer a revised delivery window {gravity_span_text}."
+        )
+    if bucket == "order_accuracy":
+        return (
+            f"Reconcile the order details for {client}: confirm the exact SKU, carton, or size variance, "
+            f"decide whether this is a pick error or short-ship, and issue a corrected allocation or reshipment plan {gravity_span_text}."
+        )
+    if bucket == "labeling":
+        return (
+            f"Stop further intake or shipment tied to {heading}, verify which SKUs are affected, "
+            f"and approve a relabel, re-tag, or barcode correction plan for {client} {gravity_span_text}."
+        )
+    return (
+        f"Confirm the operational owner for {heading}, lock the next customer-facing milestone, "
+        f"and provide {client} with a concrete recovery update {gravity_span_text}."
+    )
+
+
+def _compose_reasoning(
+    *,
+    hazard_level: str,
+    bucket: str,
+    ticket_digest: str,
+    ticket_context: dict,
+) -> str:
+    """Write the fallback's short explanation of why the action matters.
+
+    Args:
+        hazard_level: `Low`/`Medium`/`High`/`Critical`.
+        bucket: The classified domain.
+        ticket_digest: Issue summary; its first 180 characters are appended.
+        ticket_context: Issue fields (`customer_name`, `title`).
+
+    Returns:
+        The rationale text.
+    """
+    client = ticket_context.get("customer_name", "the customer")
+    heading = ticket_context.get("title", "this issue")
+    bucket_cause = {
+        "quality": "This is a product-quality problem that can spread across more inventory if stock is not contained quickly.",
+        "logistics": "This is a delivery and flow problem that can block inbound planning and store allocation.",
+        "order_accuracy": "This is an order-accuracy problem that needs quantified variance before the recovery plan is credible.",
+        "labeling": "This is a labeling or scan-readiness problem that can block compliant intake and downstream sell-through.",
+        "general": "This needs a concrete operational recovery plan rather than a generic status update.",
+    }[bucket]
+    digest_snippet = ticket_digest.strip()[:180]
+    if digest_snippet and not digest_snippet.endswith("."):
+        digest_snippet += "."
+    return (
+        f"Risk level is {hazard_level} for {client} on '{heading}'. "
+        f"{bucket_cause} "
+        f"{digest_snippet}".strip()
+    )
