@@ -111,3 +111,137 @@ async def advise_next_step(
         "suggested_owner": steward,
         "urgency": pressing,
     }
+
+
+async def record_next_step(
+    issue_id: str,
+    action_text: str,
+    rationale: str,
+    assigned_to: str,
+    due_at: str | None = None,
+    db_pool: asyncpg.Pool | None = None,
+    created_by: str = "system",
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Insert a new, assigned next action for an issue (admins only, via RBAC upstream).
+
+    Args:
+        issue_id: UUID of the issue.
+        action_text: What should be done.
+        rationale: Why it is needed.
+        assigned_to: Assignee email or name.
+        due_at: Optional ISO 8601 datetime; an unparseable value just means no due date.
+        db_pool: Shared asyncpg pool.
+        created_by: Who or what created the record.
+        user_role: Not used here (RBAC already ran); kept for a uniform signature.
+        user_email: Not used here; same reason.
+
+    Returns:
+        `next_action_id`, `status` and a `confirmation` message.
+    """
+    deadline = None
+    if due_at:
+        try:
+            deadline = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+        except ValueError:
+            deadline = None
+
+    async with db_pool.acquire() as link:
+        db_row = await link.fetchrow(
+            """
+            INSERT INTO next_actions (issue_id, action_text, rationale, status, created_by, assigned_to, due_at)
+            VALUES ($1::uuid, $2, $3, 'Pending', $4, $5, $6)
+            RETURNING id::text AS next_action_id
+            """,
+            issue_id, action_text, rationale, created_by, assigned_to, deadline,
+        )
+    return {
+        "next_action_id": db_row["next_action_id"],
+        "status": "Created",
+        "confirmation": f"Created next action and assigned it to {assigned_to}.",
+    }
+
+
+async def set_ticket_state(
+    issue_id: str,
+    new_status: str,
+    update_note: str,
+    db_pool: asyncpg.Pool | None = None,
+    author: str = "system",
+    author_role: str = "support_user",
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Set an issue's status and record a status_change note (support or admin).
+
+    Args:
+        issue_id: UUID of the issue.
+        new_status: `Open` or `Closed`.
+        update_note: Reason for the change, saved in `issue_updates`.
+        db_pool: Shared asyncpg pool.
+        author: Who made the change.
+        author_role: The author's role, saved with the note.
+        user_role: Not used here (RBAC already ran); kept for a uniform signature.
+        user_email: Not used here; same reason.
+
+    Returns:
+        Confirmation with the new status, or an `error` for an invalid status.
+    """
+    if new_status not in _PERMITTED_TICKET_STATES:
+        return {
+            "error": "Issue status must be either 'Open' or 'Closed'.",
+            "allowed_statuses": sorted(_PERMITTED_TICKET_STATES),
+        }
+
+    async with db_pool.acquire() as link:
+        await link.execute(
+            """
+            UPDATE issues
+            SET status = $1,
+                updated_at = now(),
+                closed_at = CASE WHEN $1 = 'Closed' THEN now() ELSE NULL END
+            WHERE id = $2::uuid
+            """,
+            new_status, issue_id,
+        )
+        await link.execute(
+            """
+            INSERT INTO issue_updates (issue_id, author, author_role, update_type, content)
+            VALUES ($1::uuid, $2, $3, 'status_change', $4)
+            """,
+            issue_id, author, author_role, update_note,
+        )
+    return {
+        "issue_id": issue_id,
+        "new_status": new_status,
+        "updated": True,
+        "confirmation": f"Issue status updated to {new_status}.",
+    }
+
+
+async def _fetch_ticket_context(ticket_ref: str, pool_ref: asyncpg.Pool | None) -> dict:
+    """Load the issue fields and customer name a recommendation needs.
+
+    Args:
+        ticket_ref: UUID of the issue.
+        pool_ref: Shared asyncpg pool; None returns {} (used by tests that skip the DB).
+
+    Returns:
+        Issue and customer fields, or {} when the issue is not found.
+    """
+    if pool_ref is None:
+        return {}
+    async with pool_ref.acquire() as link:
+        db_row = await link.fetchrow(
+            """
+            SELECT issues.id::text AS issue_id, issues.title, issues.description, issues.owner_team,
+                   issues.assigned_to, issues.status, issues.severity, issues.priority,
+                   customers.name AS customer_name
+            FROM issues
+            JOIN customers ON customers.id = issues.customer_id
+            WHERE issues.id = $1::uuid
+            """,
+            ticket_ref,
+        )
+    return dict(db_row) if db_row else {}
