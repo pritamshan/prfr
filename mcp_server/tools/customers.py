@@ -294,3 +294,130 @@ async def client_dossier(
             )
         }
     return _scrub_client_row(db_row)
+
+
+async def client_routing_card(
+    customer_name: str,
+    db_pool: asyncpg.Pool,
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Return only id, name and account owner for a customer, by name.
+
+    Lets support resolve a customer for issue work without seeing the full
+    profile. Sales users get the same ownership check as the profile tool.
+
+    Args:
+        customer_name: Customer name, ideally the exact stored one.
+        db_pool: Shared asyncpg pool.
+        user_role: Caller's role.
+        user_email: Caller's email (ownership check for `sales_user`).
+
+    Returns:
+        `customer_id`, `name` and `account_owner`, or an `error` when there
+        is no match, more than one match, or no access.
+    """
+    async with db_pool.acquire() as link:
+        db_rows = await _query_client_rows(
+            link,
+            select_list="id::text AS customer_id, name, account_owner, account_owner_email",
+            ask_text=customer_name,
+            steward_email=user_email if user_role == "sales_user" else None,
+            cap=2,
+        )
+    if not db_rows:
+        return {"error": f"No client named '{customer_name}' found. Use search_customers to find the exact name."}
+    if len(db_rows) > 1:
+        return {
+            "error": (
+                f"Multiple customers matched '{customer_name}'. "
+                "Use search_customers first and then pass the exact stored customer name."
+            )
+        }
+    db_row = db_rows[0]
+    if user_role == "sales_user" and db_row["account_owner_email"] != user_email:
+        return {
+            "error": (
+                f"You do not have access to customer '{customer_name}'. "
+                "Sales users can only access customers assigned to them."
+            )
+        }
+    return _scrub_client_row(db_row)
+
+
+async def edit_client_profile(
+    customer_id: str,
+    account_owner: str | None = None,
+    account_owner_email: str | None = None,
+    contract_status: str | None = None,
+    renewal_date: str | None = None,
+    region: str | None = None,
+    db_pool: asyncpg.Pool | None = None,
+    user_role: str | None = None,
+    user_email: str | None = None,
+) -> dict:
+    """Change one or more customer fields (admins only, enforced by RBAC upstream).
+
+    Only fields that were actually passed are written, so a partial update
+    never overwrites other columns with NULL.
+
+    Args:
+        customer_id: UUID of the customer.
+        account_owner: New owner name.
+        account_owner_email: New owner email.
+        contract_status: New contract status.
+        renewal_date: New renewal date (ISO date text).
+        region: New region.
+        db_pool: Shared asyncpg pool.
+        user_role: Caller's role (not used here; RBAC already ran).
+        user_email: Caller's email (not used here; same reason).
+
+    Returns:
+        The updated customer without `account_owner_email`, plus `updated`
+        and `confirmation`; or an `error` when no field was given or the
+        customer does not exist.
+    """
+    # Build SET entries only for the fields provided. Each placeholder number
+    # is taken from the current length of `values`, so they always line up.
+    changes: list[str] = []
+    sql_args: list = []
+
+    if account_owner is not None:
+        changes.append(f"account_owner = ${len(sql_args) + 1}")
+        sql_args.append(account_owner)
+    if account_owner_email is not None:
+        changes.append(f"account_owner_email = ${len(sql_args) + 1}")
+        sql_args.append(account_owner_email)
+    if contract_status is not None:
+        changes.append(f"contract_status = ${len(sql_args) + 1}")
+        sql_args.append(contract_status)
+    if renewal_date is not None:
+        changes.append(f"renewal_date = ${len(sql_args) + 1}::date")
+        sql_args.append(renewal_date)
+    if region is not None:
+        changes.append(f"region = ${len(sql_args) + 1}")
+        sql_args.append(region)
+
+    if not changes:
+        return {"error": "No customer fields were provided to update."}
+
+    sql_args.append(customer_id)
+    async with db_pool.acquire() as link:
+        db_row = await link.fetchrow(
+            f"""
+            UPDATE customers
+            SET {", ".join(changes)}, updated_at = now()
+            WHERE id = ${len(sql_args)}::uuid
+            RETURNING id::text AS customer_id, name, account_owner, account_owner_email, contract_status,
+                      region, renewal_date::text AS renewal_date
+            """,
+            *sql_args,
+        )
+
+    if db_row is None:
+        return {"error": f"No customer found for id '{customer_id}'."}
+
+    outcome = _scrub_client_row(db_row)
+    outcome["updated"] = True
+    outcome["confirmation"] = f"Updated customer profile for {outcome['name']}."
+    return outcome
