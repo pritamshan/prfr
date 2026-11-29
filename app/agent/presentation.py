@@ -136,3 +136,136 @@ def _compose_client_cards(
                 ],
             }
     return None
+
+
+def _compose_ticket_list(operation_outcomes: list[OperationOutcome], tidy_verdict: str) -> DisplayBundle | None:
+    """`open_tickets_for_client` / `list_every_open_ticket` → an issue list (or None)."""
+    outcome = _locate_outcome(operation_outcomes, "get_open_issues") or _locate_outcome(operation_outcomes, "get_all_open_issues")
+    if not outcome:
+        return None
+    tickets = outcome.get("issues")
+    if not isinstance(tickets, list):
+        return None
+    # Name the customer in the title only if every issue belongs to that one
+    # customer; a mixed list is titled as a cross-account list.
+    client_names = {ticket.get("customer_name") for ticket in tickets if ticket.get("customer_name")}
+    client_name = next(
+        (ticket.get("customer_name") for ticket in tickets if ticket.get("customer_name")),
+        None,
+    )
+    return {
+        "mode": "issue_list",
+        "title": f"Open issues for {client_name}" if client_name and len(client_names) == 1 else "All open issues",
+        "summary": tidy_verdict,
+        "items": [
+            {
+                "primary": ticket.get("title", "Untitled issue"),
+                "customer_name": ticket.get("customer_name"),
+                "severity": ticket.get("severity"),
+                "priority": ticket.get("priority"),
+                "status": ticket.get("status"),
+                "assigned_to": ticket.get("assigned_to"),
+                "owner_team": ticket.get("owner_team"),
+                "sla_due_at": ticket.get("sla_due_at"),
+                "updated_at": ticket.get("updated_at"),
+                "source_id": ticket.get("issue_id"),
+            }
+            for ticket in tickets
+        ],
+    }
+
+
+def _compose_ticket_timeline(
+    operation_outcomes: list[OperationOutcome],
+    tidy_verdict: str,
+) -> DisplayBundle | None:
+    """`ticket_timeline` → a timeline of updates (or None)."""
+    outcome = _locate_outcome(operation_outcomes, "get_issue_history")
+    if not outcome:
+        return None
+    changes = outcome.get("updates")
+    if not isinstance(changes, list):
+        return None
+    return {
+        "mode": "issue_history",
+        "title": "Issue history",
+        "summary": tidy_verdict,
+        "items": [
+            {
+                "timestamp": change.get("created_at"),
+                "author": change.get("author"),
+                "author_role": change.get("author_role"),
+                "update_type": change.get("update_type"),
+                "content": change.get("content"),
+                "source_id": change.get("update_id"),
+            }
+            for change in changes
+        ],
+    }
+
+
+def _compose_change_receipt(
+    operation_outcomes: list[OperationOutcome],
+    tidy_verdict: str,
+) -> DisplayBundle | None:
+    """A successful write tool → a confirmation card (or None).
+
+    The summary is the answer text, falling back to the tool's own
+    `confirmation` message.
+    """
+    for operation_name in _MUTATING_OPERATIONS:
+        outcome = _locate_outcome(operation_outcomes, operation_name)
+        if not outcome or outcome.get("error"):
+            continue
+        attrs = []
+        for tag, slot_key in (
+            ("Status", "new_status"),
+            ("Next action ID", "next_action_id"),
+            ("Customer", "name"),
+            ("Contract", "contract_status"),
+            ("Region", "region"),
+            ("Renewal", "renewal_date"),
+            ("Account owner", "account_owner"),
+        ):
+            datum = outcome.get(slot_key)
+            if datum:
+                attrs.append({"label": tag, "value": datum})
+        return {
+            "mode": "write_confirmation",
+            "title": "Update completed" if outcome.get("updated") else "Write completed",
+            "summary": tidy_verdict or outcome.get("confirmation"),
+            "fields": attrs,
+        }
+    return None
+
+
+def _locate_outcome(operation_outcomes: list[OperationOutcome], operation_name: str) -> dict[str, Any] | None:
+    """Latest result of `tool_name` if it is a dict; None if not called (or not a dict)."""
+    for element in reversed(operation_outcomes):
+        if element.get("tool_name") == operation_name:
+            outcome = element.get("result")
+            if isinstance(outcome, dict):
+                return outcome
+            return None
+    return None
+
+
+def _drop_sources_block(verdict: str) -> str:
+    """Drop a "Sources: ..." line and everything after it from the answer.
+
+    The UI already shows source IDs from structured data, so a prose
+    "Sources:" section would be repeated.
+    """
+    wording = (verdict or "").strip()
+    if not wording:
+        return ""
+
+    text_lines = wording.splitlines()
+    retained: list[str] = []
+    skipping = False
+    for text_line in text_lines:
+        if text_line.strip().lower().startswith("sources:"):
+            skipping = True
+        if not skipping:
+            retained.append(text_line)
+    return "\n".join(retained).strip()
