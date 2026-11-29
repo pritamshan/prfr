@@ -364,3 +364,133 @@ class PrfrAssistant:
             tool_results=collected_operation_outcomes,
             rbac_denials=access_denials,
         )
+
+    def _refusal_text(
+        self,
+        caller_duty: str,
+        step: str,
+        operation_input: dict,
+        dialogue: list[dict],
+    ) -> str:
+        """Explain an RBAC refusal and point the user to the right person.
+
+        Looks through earlier tool results in this conversation for an issue
+        assignee or account owner to name; falls back to generic wording.
+
+        Args:
+            caller_duty: Role of the user who was refused.
+            step: The RBAC action that was refused.
+            operation_input: Arguments of the refused call (may carry an issue_id).
+            dialogue: The conversation so far.
+
+        Returns:
+            The refusal text returned to the model as the tool's error.
+        """
+        ticket_steward = self._find_ticket_assignee(dialogue, operation_input)
+        portfolio_steward = self._find_portfolio_owner(dialogue)
+
+        if caller_duty == "sales_user":
+            if ticket_steward:
+                return (
+                    "Your role is read-only, so I cannot make that change. "
+                    f"Please reach out to `{ticket_steward}` to update this issue."
+                )
+            return (
+                "Your role is read-only, so I cannot make that change. "
+                "Please reach out to the assigned owner for this issue."
+            )
+
+        if caller_duty == "support_user" and step in {"read_customer_profile", "update_customer"}:
+            if portfolio_steward:
+                return (
+                    "I can help with issue data, but customer account data is handled by Sales. "
+                    f"Please reach out to `{portfolio_steward}`."
+                )
+            return (
+                "I can help with issue data, but customer account data is handled by Sales. "
+                "Please reach out to the account owner."
+            )
+
+        return (
+            f"Access denied: your role ({caller_duty}) cannot perform {step}. "
+            "An admin is required for this action."
+        )
+
+    def _find_ticket_assignee(self, dialogue: list[dict], operation_input: dict) -> str | None:
+        """Return the `assigned_to` of an issue seen in earlier tool results.
+
+        Prefers the issue whose ID matches `tool_input["issue_id"]`; otherwise
+        takes the first issue of the first `issues` list found.
+
+        Args:
+            dialogue: The conversation so far.
+            operation_input: Arguments of the refused call.
+
+        Returns:
+            The assignee, or None if no issue list has been seen.
+        """
+        goal_ticket_ref = operation_input.get("issue_id")
+        for note in dialogue:
+            body_part = note.get("content")
+            if not isinstance(body_part, list):
+                continue
+            for element in body_part:
+                if not isinstance(element, dict) or element.get("type") != "tool_result":
+                    continue
+                try:
+                    info = json.loads(element["content"])
+                except (ValueError, TypeError):
+                    continue
+                tickets = info.get("issues")
+                if not isinstance(tickets, list):
+                    continue
+                if goal_ticket_ref:
+                    for ticket in tickets:
+                        if ticket.get("issue_id") == goal_ticket_ref:
+                            return ticket.get("assigned_to")
+                if tickets:
+                    return tickets[0].get("assigned_to")
+        return None
+
+    def _find_portfolio_owner(self, dialogue: list[dict]) -> str | None:
+        """Return the first `account_owner` seen in earlier tool results.
+
+        Args:
+            dialogue: The conversation so far.
+
+        Returns:
+            The account owner, or None if none has been seen.
+        """
+        for note in dialogue:
+            body_part = note.get("content")
+            if not isinstance(body_part, list):
+                continue
+            for element in body_part:
+                if not isinstance(element, dict) or element.get("type") != "tool_result":
+                    continue
+                try:
+                    info = json.loads(element["content"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(info, dict) and info.get("account_owner"):
+                    return info["account_owner"]
+        return None
+
+
+def _detect_hazard_level(wording: str) -> str:
+    """Pick a risk level from the answer text by keyword.
+
+    Checks "critical", "high", "medium", "low" in that order and returns the
+    first one present (capitalised), or "Unknown" when none appear.
+
+    Args:
+        wording: Final answer text.
+
+    Returns:
+        The detected risk level.
+    """
+    lowered = wording.lower()
+    for grade in ("critical", "high", "medium", "low"):
+        if grade in lowered:
+            return grade.capitalize()
+    return "Unknown"
