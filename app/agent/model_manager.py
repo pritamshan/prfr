@@ -155,3 +155,47 @@ def _encode_tool_spec(operation: dict) -> dict:
             "parameters": operation.get("input_schema") or {"type": "object", "properties": {}},
         },
     }
+
+
+def _encode_conversation(dialogue: list[dict], system: str | None) -> list[dict]:
+    """Translate Anthropic-style messages into chat completion messages.
+
+    - `tool_use` blocks become `tool_calls` on the assistant message.
+    - Each `tool_result` block becomes its own `tool` message.
+    """
+    turns: list[dict] = [{"role": "system", "content": system}] if system else []
+    for note in dialogue:
+        role, body = note["role"], note["content"]
+        if isinstance(body, str):
+            if body:
+                turns.append({"role": role, "content": body})
+            continue
+
+        words: list[str] = []
+        calls: list[dict] = []
+        for chunk in body:
+            variety = _read_attr(chunk, "type")
+            if variety == "text" and _read_attr(chunk, "text"):
+                words.append(_read_attr(chunk, "text"))
+            elif variety == "tool_use":
+                calls.append({
+                    "id": _read_attr(chunk, "id"),
+                    "type": "function",
+                    "function": {
+                        "name": _read_attr(chunk, "name"),
+                        "arguments": json.dumps(dict(_read_attr(chunk, "input") or {})),
+                    },
+                })
+            elif variety == "tool_result":
+                result = _read_attr(chunk, "content")
+                turns.append({
+                    "role": "tool",
+                    "tool_call_id": _read_attr(chunk, "tool_use_id"),
+                    "content": result if isinstance(result, str) else json.dumps(result, default=str),
+                })
+        if words or calls:
+            turn: dict[str, Any] = {"role": role, "content": "\n".join(words)}
+            if calls:
+                turn["tool_calls"] = calls
+            turns.append(turn)
+    return turns
