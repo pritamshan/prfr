@@ -684,3 +684,324 @@ async def load_request_feed(
             for db_row in db_rows
         ]
     }
+
+
+async def load_operation_feed(
+    db_pool: asyncpg.Pool,
+    *,
+    user_email: str | None = None,
+    user_role: str | None = None,
+    department: str | None = None,
+    session_id: str | None = None,
+    text: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    success: bool | None = None,
+    limit: int = 100,
+) -> dict:
+    """Filtered `tool_call_logs` rows with their session's user info, newest first.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        user_email, user_role, department, session_id: Exact-match filters.
+        text: Substring searched in tool name, output summary and input JSON.
+        start, end: Inclusive ISO time bounds.
+        success: Filter on success/failure.
+        limit: Maximum rows.
+
+    Returns:
+        `{"items": [...]}`.
+    """
+    column_map = {
+        "user_email": "sessions.user_email",
+        "user_role": "sessions.user_role",
+        "department": "sessions.department",
+        "session_id": "logs.session_id",
+        "success": "logs.success",
+        "created_at": "logs.created_at",
+        "text": "(logs.tool_name ILIKE ${idx} OR logs.output_summary ILIKE ${idx} OR CAST(logs.input_json AS TEXT) ILIKE ${idx})",
+    }
+    conditions, binds = _compose_shared_filters(
+        column_map=column_map,
+        caller_email=user_email,
+        caller_duty=user_role,
+        division=department,
+        visit_ref=session_id,
+        wording=text,
+        begin=start,
+        finish=end,
+        ok_flag=success,
+    )
+    binds.append(limit)
+    filter_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    async with db_pool.acquire() as link:
+        db_rows = await link.fetch(
+            f"""
+            SELECT
+              logs.request_id,
+              logs.session_id,
+              logs.tool_name,
+              logs.input_json,
+              logs.output_summary,
+              logs.success,
+              logs.latency_ms,
+              logs.error_message,
+              logs.created_at,
+              sessions.user_email,
+              sessions.user_role,
+              sessions.department
+            FROM tool_call_logs logs
+            LEFT JOIN agent_sessions sessions ON sessions.session_id = logs.session_id
+            {filter_sql}
+            ORDER BY logs.created_at DESC
+            LIMIT ${len(binds)}
+            """,
+            *binds,
+        )
+    return {
+        "items": [
+            {
+                "request_id": db_row["request_id"],
+                "session_id": db_row["session_id"],
+                "tool_name": db_row["tool_name"],
+                "input_json": db_row["input_json"] or {},
+                "output_summary": db_row["output_summary"],
+                "success": db_row["success"],
+                "latency_ms": db_row["latency_ms"],
+                "error_message": db_row["error_message"],
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+                "user_email": db_row["user_email"],
+                "user_role": db_row["user_role"],
+                "department": db_row["department"],
+            }
+            for db_row in db_rows
+        ]
+    }
+
+
+async def load_fault_feed(
+    db_pool: asyncpg.Pool,
+    *,
+    user_email: str | None = None,
+    user_role: str | None = None,
+    department: str | None = None,
+    session_id: str | None = None,
+    text: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 100,
+) -> dict:
+    """Filtered `error_logs` rows, newest first.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        user_email, user_role, department, session_id: Exact-match filters.
+        text: Substring searched in message, details and scope.
+        start, end: Inclusive ISO time bounds.
+        limit: Maximum rows.
+
+    Returns:
+        `{"items": [...]}`.
+    """
+    column_map = {
+        "user_email": "logs.user_email",
+        "user_role": "logs.user_role",
+        "department": "logs.department",
+        "session_id": "logs.session_id",
+        "created_at": "logs.created_at",
+        "text": "(logs.error_message ILIKE ${idx} OR CAST(logs.error_details AS TEXT) ILIKE ${idx} OR logs.error_scope ILIKE ${idx})",
+    }
+    conditions, binds = _compose_shared_filters(
+        column_map=column_map,
+        caller_email=user_email,
+        caller_duty=user_role,
+        division=department,
+        visit_ref=session_id,
+        wording=text,
+        begin=start,
+        finish=end,
+    )
+    binds.append(limit)
+    filter_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    async with db_pool.acquire() as link:
+        db_rows = await link.fetch(
+            f"""
+            SELECT
+              logs.request_id,
+              logs.session_id,
+              logs.user_email,
+              logs.user_role,
+              logs.department,
+              logs.error_scope,
+              logs.error_message,
+              logs.error_details,
+              logs.created_at
+            FROM error_logs logs
+            {filter_sql}
+            ORDER BY logs.created_at DESC
+            LIMIT ${len(binds)}
+            """,
+            *binds,
+        )
+    return {
+        "items": [
+            {
+                "request_id": db_row["request_id"],
+                "session_id": db_row["session_id"],
+                "user_email": db_row["user_email"],
+                "user_role": db_row["user_role"],
+                "department": db_row["department"],
+                "error_scope": db_row["error_scope"],
+                "error_message": db_row["error_message"],
+                "error_details": db_row["error_details"] or {},
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+            }
+            for db_row in db_rows
+        ]
+    }
+
+
+async def load_visit_detail(
+    db_pool: asyncpg.Pool,
+    session_id: str,
+) -> dict | None:
+    """Everything stored for one session, for the admin session-detail view.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        session_id: Session to load.
+
+    Returns:
+        `session`, `traces`, `tool_calls`, `llm_calls` and `errors`, or
+        None when the session does not exist.
+    """
+    async with db_pool.acquire() as link:
+        visit = await link.fetchrow(
+            """
+            SELECT
+              sessions.session_id,
+              sessions.user_email,
+              sessions.user_role,
+              sessions.department,
+              sessions.started_at,
+              sessions.ended_at,
+              sessions.last_activity_at,
+              EXTRACT(
+                EPOCH FROM (COALESCE(sessions.ended_at, sessions.last_activity_at) - sessions.started_at)
+              )::bigint AS duration_seconds,
+              COALESCE(SUM(llm.total_tokens), 0)::bigint AS total_tokens,
+              COALESCE(SUM(llm.cost_usd), 0)::numeric AS total_cost_usd,
+              COUNT(llm.id)::int AS model_calls
+            FROM agent_sessions sessions
+            LEFT JOIN llm_call_logs llm ON llm.session_id = sessions.session_id
+            WHERE sessions.session_id = $1
+            GROUP BY sessions.session_id
+            """,
+            session_id,
+        )
+        if visit is None:
+            return None
+        trails = await link.fetch(
+            """
+            SELECT request_id, user_query, agent_response, tools_used, grounding_sources, latency_ms, created_at
+            FROM agent_traces
+            WHERE session_id = $1
+            ORDER BY created_at DESC
+            """,
+            session_id,
+        )
+        operation_calls = await link.fetch(
+            """
+            SELECT request_id, tool_name, input_json, output_summary, success, latency_ms, error_message, created_at
+            FROM tool_call_logs
+            WHERE session_id = $1
+            ORDER BY created_at DESC
+            """,
+            session_id,
+        )
+        engine_calls = await link.fetch(
+            """
+            SELECT request_id, model_name, purpose, input_tokens, output_tokens,
+                   cache_creation_input_tokens, cache_read_input_tokens,
+                   total_tokens, cost_usd, created_at
+            FROM llm_call_logs
+            WHERE session_id = $1
+            ORDER BY created_at DESC
+            """,
+            session_id,
+        )
+        faults = await link.fetch(
+            """
+            SELECT request_id, error_scope, error_message, error_details, created_at
+            FROM error_logs
+            WHERE session_id = $1
+            ORDER BY created_at DESC
+            """,
+            session_id,
+        )
+
+    return {
+        "session": {
+            "session_id": visit["session_id"],
+            "user_email": visit["user_email"],
+            "user_role": visit["user_role"],
+            "department": visit["department"],
+            "started_at": visit["started_at"].isoformat() if visit["started_at"] else None,
+            "ended_at": visit["ended_at"].isoformat() if visit["ended_at"] else None,
+            "last_activity_at": visit["last_activity_at"].isoformat() if visit["last_activity_at"] else None,
+            "duration_seconds": int(visit["duration_seconds"] or 0),
+            "total_tokens": int(visit["total_tokens"] or 0),
+            "total_cost_usd": float(visit["total_cost_usd"] or 0),
+            "model_calls": int(visit["model_calls"] or 0),
+        },
+        "traces": [
+            {
+                "request_id": db_row["request_id"],
+                "user_query": db_row["user_query"],
+                "agent_response": db_row["agent_response"],
+                "tools_used": db_row["tools_used"] or [],
+                "grounding_sources": db_row["grounding_sources"] or [],
+                "latency_ms": db_row["latency_ms"],
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+            }
+            for db_row in trails
+        ],
+        "tool_calls": [
+            {
+                "request_id": db_row["request_id"],
+                "tool_name": db_row["tool_name"],
+                "input_json": db_row["input_json"] or {},
+                "output_summary": db_row["output_summary"],
+                "success": db_row["success"],
+                "latency_ms": db_row["latency_ms"],
+                "error_message": db_row["error_message"],
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+            }
+            for db_row in operation_calls
+        ],
+        "llm_calls": [
+            {
+                "request_id": db_row["request_id"],
+                "model_name": db_row["model_name"],
+                "purpose": db_row["purpose"],
+                "input_tokens": db_row["input_tokens"],
+                "output_tokens": db_row["output_tokens"],
+                "cache_creation_input_tokens": db_row["cache_creation_input_tokens"],
+                "cache_read_input_tokens": db_row["cache_read_input_tokens"],
+                "total_tokens": db_row["total_tokens"],
+                "cost_usd": float(db_row["cost_usd"] or 0),
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+            }
+            for db_row in engine_calls
+        ],
+        "errors": [
+            {
+                "request_id": db_row["request_id"],
+                "error_scope": db_row["error_scope"],
+                "error_message": db_row["error_message"],
+                "error_details": db_row["error_details"] or {},
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+            }
+            for db_row in faults
+        ],
+    }
