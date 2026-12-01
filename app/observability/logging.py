@@ -348,3 +348,339 @@ async def upsert_visit(
             user_role,
             division_for_role(user_role),
         )
+
+
+async def mark_visit_ended(
+    db_pool: asyncpg.Pool,
+    session_id: str,
+    user_id: str,
+) -> None:
+    """Stamp `ended_at` on the user's session (kept if already set).
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        session_id: Session ID.
+        user_id: Owner's ID; only that user's row is updated.
+    """
+    async with db_pool.acquire() as link:
+        await link.execute(
+            """
+            UPDATE agent_sessions
+            SET ended_at = COALESCE(ended_at, now()),
+                last_activity_at = now()
+            WHERE session_id = $1 AND user_id = $2
+            """,
+            session_id,
+            user_id,
+        )
+
+
+async def save_engine_call(
+    db_pool: asyncpg.Pool,
+    session_id: str,
+    request_id: str,
+    user_id: str,
+    user_email: str,
+    user_role: str,
+    purpose: str,
+    response: "ModelResponse",
+) -> dict:
+    """Work out token usage and cost of one model call and save it to `llm_call_logs`.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        session_id: Session ID.
+        request_id: ID of the request the call belongs to.
+        user_id: Caller's ID.
+        user_email: Caller's email.
+        user_role: Caller's role.
+        purpose: What the call was for, e.g. "tool_loop".
+        response: Model response from `EngineGateway` (its `usage` and `model` are read).
+
+    Returns:
+        Model name, token counts and `cost_usd`.
+    """
+    consumption = response.usage
+    tokens_in = getattr(consumption, "input_tokens", 0) or 0
+    tokens_out = getattr(consumption, "output_tokens", 0) or 0
+    cache_write_tokens = getattr(consumption, "cache_creation_input_tokens", 0) or 0
+    cache_hit_tokens = getattr(consumption, "cache_read_input_tokens", 0) or 0
+    engine_name = str(response.model)
+    tokens_total = tokens_in + tokens_out + cache_write_tokens + cache_hit_tokens
+    price_usd = price_call_usd(
+        engine_name,
+        input_tokens=tokens_in,
+        output_tokens=tokens_out,
+        cache_creation_input_tokens=cache_write_tokens,
+        cache_read_input_tokens=cache_hit_tokens,
+    )
+
+    async with db_pool.acquire() as link:
+        await link.execute(
+            """
+            INSERT INTO llm_call_logs
+              (session_id, request_id, user_id, user_email, user_role, model_name, purpose,
+               input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
+               total_tokens, cost_usd)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            """,
+            session_id,
+            request_id,
+            user_id,
+            user_email,
+            user_role,
+            engine_name,
+            purpose,
+            tokens_in,
+            tokens_out,
+            cache_write_tokens,
+            cache_hit_tokens,
+            tokens_total,
+            price_usd,
+        )
+
+    return {
+        "model_name": engine_name,
+        "input_tokens": tokens_in,
+        "output_tokens": tokens_out,
+        "cache_creation_input_tokens": cache_write_tokens,
+        "cache_read_input_tokens": cache_hit_tokens,
+        "total_tokens": tokens_total,
+        "cost_usd": price_usd,
+    }
+
+
+async def load_usage_overview(db_pool: asyncpg.Pool) -> dict:
+    """Totals plus per-session token/cost usage for the admin usage page.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+
+    Returns:
+        `summary` (totals over all sessions) and `sessions` (per-session
+        usage and duration), newest session first.
+    """
+    async with db_pool.acquire() as link:
+        stats_row = await link.fetchrow(
+            """
+            SELECT
+              COUNT(*)::int AS total_sessions,
+              COALESCE(SUM(usage.total_tokens), 0)::bigint AS total_tokens,
+              COALESCE(SUM(usage.cost_usd), 0)::numeric AS total_cost_usd
+            FROM agent_sessions sessions
+            LEFT JOIN (
+              SELECT session_id,
+                     SUM(total_tokens) AS total_tokens,
+                     SUM(cost_usd) AS cost_usd
+              FROM llm_call_logs
+              GROUP BY session_id
+            ) usage ON usage.session_id = sessions.session_id
+            """
+        )
+        db_rows = await link.fetch(
+            """
+            SELECT
+              sessions.session_id,
+              sessions.user_email,
+              sessions.user_role,
+              sessions.department,
+              sessions.started_at,
+              sessions.ended_at,
+              sessions.last_activity_at,
+              COALESCE(usage.total_tokens, 0)::bigint AS total_tokens,
+              COALESCE(usage.total_cost_usd, 0)::numeric AS total_cost_usd,
+              COALESCE(usage.model_calls, 0)::int AS model_calls,
+              EXTRACT(
+                EPOCH FROM (COALESCE(sessions.ended_at, sessions.last_activity_at) - sessions.started_at)
+              )::bigint AS duration_seconds
+            FROM agent_sessions sessions
+            LEFT JOIN (
+              SELECT
+                session_id,
+                SUM(total_tokens) AS total_tokens,
+                SUM(cost_usd) AS total_cost_usd,
+                COUNT(*) AS model_calls
+              FROM llm_call_logs
+              GROUP BY session_id
+            ) usage ON usage.session_id = sessions.session_id
+            ORDER BY sessions.started_at DESC
+            """
+        )
+
+    return {
+        "summary": {
+            "total_sessions": stats_row["total_sessions"] or 0,
+            "total_tokens": int(stats_row["total_tokens"] or 0),
+            "total_cost_usd": float(stats_row["total_cost_usd"] or 0),
+        },
+        "sessions": [
+            {
+                "session_id": db_row["session_id"],
+                "user_email": db_row["user_email"],
+                "user_role": db_row["user_role"],
+                "department": db_row["department"],
+                "started_at": db_row["started_at"].isoformat() if db_row["started_at"] else None,
+                "ended_at": db_row["ended_at"].isoformat() if db_row["ended_at"] else None,
+                "last_activity_at": db_row["last_activity_at"].isoformat() if db_row["last_activity_at"] else None,
+                "duration_seconds": int(db_row["duration_seconds"] or 0),
+                "total_tokens": int(db_row["total_tokens"] or 0),
+                "total_cost_usd": float(db_row["total_cost_usd"] or 0),
+                "model_calls": int(db_row["model_calls"] or 0),
+            }
+            for db_row in db_rows
+        ],
+    }
+
+
+def _compose_shared_filters(
+    *,
+    column_map: dict[str, str],
+    caller_email: str | None,
+    caller_duty: str | None,
+    division: str | None,
+    visit_ref: str | None,
+    wording: str | None,
+    begin: str | None,
+    finish: str | None,
+    ok_flag: bool | None = None,
+) -> tuple[list[str], list[Any]]:
+    """Build the WHERE pieces shared by the three observability list queries.
+
+    Each caller passes `alias_map`, naming its own table-qualified column for
+    each logical filter and an `{idx}` template for the free-text ILIKE
+    expression. Values always go in as numbered `$N` parameters, never into
+    the SQL text, so the query stays injection-safe.
+
+    Args:
+        column_map: Logical filter name (`user_email`, `user_role`,
+            `department`, `session_id`, `created_at`, `text`, `success`)
+            → SQL column/expression. Optional filters are skipped when their
+            key is absent.
+        caller_email: Exact-match filter.
+        caller_duty: Exact-match filter.
+        division: Exact-match filter.
+        visit_ref: Exact-match filter.
+        wording: Substring filter, via `alias_map["text"]`.
+        begin: Inclusive ISO lower bound on created_at.
+        finish: Inclusive ISO upper bound on created_at.
+        ok_flag: Exact-match filter, only if `alias_map` has "success".
+
+    Returns:
+        (clause strings to join with AND, positional parameter values).
+    """
+    conditions: list[str] = []
+    binds: list[Any] = []
+
+    # Every equality filter goes through here, so $N numbering always
+    # matches the position in `params`.
+    def append_clause(col_expr: str, datum: Any, comparator: str = "=") -> None:
+        binds.append(datum)
+        conditions.append(f"{col_expr} {comparator} ${len(binds)}")
+
+    if caller_email:
+        append_clause(column_map["user_email"], caller_email)
+    if caller_duty:
+        append_clause(column_map["user_role"], caller_duty)
+    if division:
+        append_clause(column_map["department"], division)
+    if visit_ref:
+        append_clause(column_map["session_id"], visit_ref)
+    if ok_flag is not None and "success" in column_map:
+        append_clause(column_map["success"], ok_flag)
+    if begin and "created_at" in column_map:
+        binds.append(begin)
+        conditions.append(f"{column_map['created_at']} >= ${len(binds)}::timestamp")
+    if finish and "created_at" in column_map:
+        binds.append(finish)
+        conditions.append(f"{column_map['created_at']} <= ${len(binds)}::timestamp")
+    if wording and "text" in column_map:
+        binds.append(f"%{wording}%")
+        conditions.append(column_map["text"].format(idx=len(binds)))
+    return conditions, binds
+
+
+async def load_request_feed(
+    db_pool: asyncpg.Pool,
+    *,
+    user_email: str | None = None,
+    user_role: str | None = None,
+    department: str | None = None,
+    session_id: str | None = None,
+    text: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 100,
+) -> dict:
+    """Filtered `agent_traces` rows with their session's user info, newest first.
+
+    Args:
+        db_pool: Shared asyncpg pool.
+        user_email, user_role, department, session_id: Exact-match filters.
+        text: Substring searched in the query and the answer.
+        start, end: Inclusive ISO time bounds.
+        limit: Maximum rows.
+
+    Returns:
+        `{"items": [...]}`.
+    """
+    column_map = {
+        "user_email": "sessions.user_email",
+        "user_role": "sessions.user_role",
+        "department": "sessions.department",
+        "session_id": "traces.session_id",
+        "created_at": "traces.created_at",
+        "text": "(traces.user_query ILIKE ${idx} OR traces.agent_response ILIKE ${idx})",
+    }
+    conditions, binds = _compose_shared_filters(
+        column_map=column_map,
+        caller_email=user_email,
+        caller_duty=user_role,
+        division=department,
+        visit_ref=session_id,
+        wording=text,
+        begin=start,
+        finish=end,
+    )
+    binds.append(limit)
+    filter_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    async with db_pool.acquire() as link:
+        db_rows = await link.fetch(
+            f"""
+            SELECT
+              traces.request_id,
+              traces.session_id,
+              traces.user_query,
+              traces.agent_response,
+              traces.tools_used,
+              traces.grounding_sources,
+              traces.latency_ms,
+              traces.created_at,
+              sessions.user_email,
+              sessions.user_role,
+              sessions.department
+            FROM agent_traces traces
+            LEFT JOIN agent_sessions sessions ON sessions.session_id = traces.session_id
+            {filter_sql}
+            ORDER BY traces.created_at DESC
+            LIMIT ${len(binds)}
+            """,
+            *binds,
+        )
+    return {
+        "items": [
+            {
+                "request_id": db_row["request_id"],
+                "session_id": db_row["session_id"],
+                "user_query": db_row["user_query"],
+                "agent_response": db_row["agent_response"],
+                "tools_used": db_row["tools_used"] or [],
+                "grounding_sources": db_row["grounding_sources"] or [],
+                "latency_ms": db_row["latency_ms"],
+                "created_at": db_row["created_at"].isoformat() if db_row["created_at"] else None,
+                "user_email": db_row["user_email"],
+                "user_role": db_row["user_role"],
+                "department": db_row["department"],
+            }
+            for db_row in db_rows
+        ]
+    }
