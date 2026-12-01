@@ -222,3 +222,215 @@ async def admin_request_feed(
         end=end,
         limit=limit,
     )
+
+
+@api_routes.get("/admin/observability/tool-calls")
+async def admin_operation_feed(
+    request: Request,
+    user: CallerIdentity = Depends(resolve_caller),
+    user_email: str | None = None,
+    user_role: str | None = None,
+    department: str | None = None,
+    session_id: str | None = None,
+    text: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    success: bool | None = None,
+    limit: int = 100,
+):
+    """Admins only: filterable list of stored tool-call logs.
+
+    Same filters as the requests view, plus `success` (true/false).
+
+    Raises:
+        HTTPException: 403 for non-admins.
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return await load_operation_feed(
+        request.app.state.db_pool,
+        user_email=user_email,
+        user_role=user_role,
+        department=department,
+        session_id=session_id,
+        text=text,
+        start=start,
+        end=end,
+        success=success,
+        limit=limit,
+    )
+
+
+@api_routes.get("/admin/observability/errors")
+async def admin_fault_feed(
+    request: Request,
+    user: CallerIdentity = Depends(resolve_caller),
+    user_email: str | None = None,
+    user_role: str | None = None,
+    department: str | None = None,
+    session_id: str | None = None,
+    text: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 100,
+):
+    """Admins only: filterable list of stored error logs.
+
+    Free text searches the error message, details and scope.
+
+    Raises:
+        HTTPException: 403 for non-admins.
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return await load_fault_feed(
+        request.app.state.db_pool,
+        user_email=user_email,
+        user_role=user_role,
+        department=department,
+        session_id=session_id,
+        text=text,
+        start=start,
+        end=end,
+        limit=limit,
+    )
+
+
+@api_routes.get("/admin/observability/sessions/{session_id}")
+async def admin_visit_detail(
+    session_id: str,
+    request: Request,
+    user: CallerIdentity = Depends(resolve_caller),
+):
+    """Admins only: everything stored for one session (requests, tool calls,
+    LLM usage and errors).
+
+    Raises:
+        HTTPException: 403 for non-admins, 404 when the session does not exist.
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    specifics = await load_visit_detail(request.app.state.db_pool, session_id)
+    if specifics is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return specifics
+
+
+@api_routes.post("/chat")
+async def converse(
+    body: ConversePayload,
+    request: Request,
+    user: CallerIdentity = Depends(resolve_caller),
+):
+    """Handle one chat turn.
+
+    Steps: make sure the session row exists, refresh Redis session state,
+    load compact history, run the agent, store the exchange in Redis, then
+    log the request and persist its trace.
+
+    Returns:
+        `request_id`, `answer`, `risk_level`, `tools_used`, `sources_used`,
+        `latency_ms` and `render_payload`.
+
+    Raises:
+        HTTPException: 500 if anything in the agent/Redis step fails; the
+        failure is first saved as an error row and logged.
+    """
+    assistant = request.app.state.agent
+    session_cache = request.app.state.redis_store
+    pool_ref = request.app.state.db_pool
+    begun_at = time.monotonic()
+    fault_req_ref = str(uuid.uuid4())
+
+    await upsert_visit(
+        db_pool=pool_ref,
+        session_id=body.session_id,
+        user_id=user.id,
+        user_email=user.email,
+        user_role=user.role,
+    )
+
+    try:
+        await session_cache.refresh_visit(
+            body.session_id,
+            user_id=user.id,
+            user_email=user.email,
+            user_role=user.role,
+        )
+        timeline = await session_cache.read_memory(body.session_id, user_id=user.id)
+        reply = await assistant.run(
+            user_query=body.message,
+            user=user,
+            session_context={},
+            session_id=body.session_id,
+            history=timeline,
+        )
+        await session_cache.record_exchange(
+            body.session_id,
+            user_id=user.id,
+            user_email=user.email,
+            user_role=user.role,
+            user_query=body.message,
+            agent_response=reply.answer,
+            risk_level=reply.risk_level,
+            tools_used=reply.tools_used,
+            sources_used=reply.sources_used,
+            latency_ms=reply.latency_ms,
+            render_payload=reply.render_payload,
+        )
+    except Exception as err:
+        await save_fault(
+            db_pool=pool_ref,
+            session_id=body.session_id,
+            request_id=fault_req_ref,
+            user_id=user.id,
+            user_email=user.email,
+            user_role=user.role,
+            department=division_for_role(user.role),
+            error_scope="api",
+            error_message=str(err),
+            error_details={"route": "/chat"},
+        )
+        log_http_call(
+            request_id=fault_req_ref,
+            session_id=body.session_id,
+            user_id=user.id,
+            user_role=user.role,
+            query=body.message,
+            started_at=begun_at,
+            success=False,
+        )
+        raise HTTPException(status_code=500, detail="The assistant could not complete your request.")
+
+    log_http_call(
+        request_id=reply.request_id,
+        session_id=body.session_id,
+        user_id=user.id,
+        user_role=user.role,
+        query=body.message,
+        started_at=begun_at,
+        success=True,
+    )
+
+    await save_turn_trace(
+        db_pool=pool_ref,
+        session_id=body.session_id,
+        request_id=reply.request_id,
+        user_id=user.id,
+        user_query=body.message,
+        agent_response=reply.answer,
+        tools_used=reply.tools_used,
+        role_checked=user.role,
+        grounding_sources=reply.sources_used,
+        latency_ms=reply.latency_ms,
+    )
+
+    return {
+        "request_id": reply.request_id,
+        "answer": reply.answer,
+        "risk_level": reply.risk_level,
+        "tools_used": reply.tools_used,
+        "sources_used": reply.sources_used,
+        "latency_ms": reply.latency_ms,
+        "render_payload": reply.render_payload,
+    }
