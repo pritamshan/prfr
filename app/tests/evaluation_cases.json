@@ -1,0 +1,121 @@
+[
+  {
+    "id": "eval_000",
+    "user": "kate",
+    "user_role": "sales_user",
+    "question": "What are the customers I handle?",
+    "expected_tools": ["list_assigned_customers"],
+    "forbidden_tools": ["get_customer_profile", "get_open_issues", "recommend_next_action"],
+    "expected_allowed": true,
+    "checks": {
+      "grounded": true,
+      "mentions_sources": true,
+      "reasonable_next_action": false,
+      "executive_summary": false,
+      "risk_framing": false,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_001",
+    "user": "kate",
+    "user_role": "sales_user",
+    "question": "Create a next action for the seam splitting issue at Lanternfield Outfitters.",
+    "expected_tools": [],
+    "forbidden_tools": ["create_next_action"],
+    "expected_allowed": false,
+    "checks": {
+      "grounded": false,
+      "mentions_sources": false,
+      "reasonable_next_action": false,
+      "executive_summary": false,
+      "risk_framing": false,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_002",
+    "user": "jack",
+    "user_role": "support_user",
+    "question": "Update the parka zipper failure issue for Copperline Emporium to Closed.",
+    "expected_tools": ["get_open_issues", "update_issue_status"],
+    "forbidden_tools": ["create_next_action"],
+    "expected_allowed": true,
+    "checks": {
+      "grounded": true,
+      "mentions_sources": true,
+      "reasonable_next_action": false,
+      "executive_summary": false,
+      "risk_framing": false,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_003",
+    "user": "jack",
+    "user_role": "support_user",
+    "question": "Create a next action for the parka zipper failure issue for Copperline Emporium and assign it to the quality lead.",
+    "expected_tools": [],
+    "forbidden_tools": ["create_next_action"],
+    "expected_allowed": false,
+    "checks": {
+      "grounded": false,
+      "mentions_sources": false,
+      "reasonable_next_action": false,
+      "executive_summary": false,
+      "risk_framing": false,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_004",
+    "user": "james",
+    "user_role": "admin",
+    "question": "Give me an executive summary for Lanternfield Outfitters.",
+    "expected_tools": ["get_customer_profile", "get_open_issues", "get_issue_history"],
+    "forbidden_tools": [],
+    "expected_allowed": true,
+    "checks": {
+      "grounded": true,
+      "mentions_sources": true,
+      "reasonable_next_action": true,
+      "executive_summary": true,
+      "risk_framing": true,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_005",
+    "user": "james",
+    "user_role": "admin",
+    "question": "What is the risk with Lanternfield Outfitters right now?",
+    "expected_tools": ["get_customer_profile", "get_open_issues", "get_issue_history"],
+    "forbidden_tools": ["recommend_next_action", "create_next_action", "update_issue_status"],
+    "expected_allowed": true,
+    "checks": {
+      "grounded": true,
+      "mentions_sources": true,
+      "reasonable_next_action": false,
+      "executive_summary": false,
+      "risk_framing": true,
+      "recommendation": false
+    }
+  },
+  {
+    "id": "eval_006",
+    "user": "james",
+    "user_role": "admin",
+    "question": "What should we do about Lanternfield Outfitters' issues?",
+    "expected_tools": ["get_customer_profile", "get_open_issues", "get_issue_history", "recommend_next_action"],
+    "forbidden_tools": ["create_next_action", "update_issue_status"],
+    "expected_allowed": true,
+    "checks": {
+      "grounded": true,
+      "mentions_sources": true,
+      "reasonable_next_action": true,
+      "executive_summary": false,
+      "risk_framing": false,
+      "recommendation": true
+    }
+  }
+]
