@@ -1,0 +1,10 @@
+# Keep local-only files out of the image build context.
+.env
+keycloak.env
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+**/.DS_Store
+.git
+*.log
