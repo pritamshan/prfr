@@ -1,0 +1,73 @@
+# prfr local runtime: FastAPI app + PostgreSQL + Redis + Keycloak.
+# Mirrors the original project's compose file. prfr changes: prfr names and
+# values, every published port bound to 127.0.0.1 on a different host port
+# (8001, 5433, 6380, 8081) so it can run next to the local services, and the
+# Keycloak admin login read from keycloak.env instead of being written here.
+# Development-only credentials; not for production.
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8001:8000"
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      # Service names on the compose network; these override the localhost values in .env.
+      DATABASE_URL: postgresql://prfr:prfr@postgres/prfr
+      REDIS_URL: redis://redis:6379
+      KEYCLOAK_URL: http://keycloak:8080
+      OTEL_SERVICE_NAME: prfr-assistant
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: prfr
+      POSTGRES_PASSWORD: prfr
+      POSTGRES_DB: prfr
+    ports:
+      - "127.0.0.1:5433:5432"
+    # Run once, in name order, when the database is first created.
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prfr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    # Development mode; imports the prfr realm and demo users on first start.
+    command: start-dev --import-realm
+    # KEYCLOAK_ADMIN / KEYCLOAK_ADMIN_PASSWORD come from keycloak.env (kept out of Git and the image).
+    env_file: keycloak.env
+    environment:
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json
+    ports:
+      - "127.0.0.1:8081:8080"
+    # Keycloak starts slowly, so failures only count after a long grace period.
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q 'UP' <&3"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
