@@ -168,3 +168,101 @@ sequenceDiagram
 ```
 
 ---
+
+## The AI engineering
+
+### Is this RAG?
+
+Yes in the sense that matters: the model **retrieves** real records first and **generates** its answer from them. It does it through **tool calling over SQL**, not through embeddings and a vector database.
+
+I chose that on purpose. Customers, issues, deadlines and statuses are structured data. For "which issues are open for this account", an exact query is better than a similarity search. Vector search would make sense later for long free-text notes or documents.
+
+### Is it multi-agent?
+
+No. It is **one agent with a tool loop**, plus **one specialist skill**: the next-action advisor, which is a separate LLM call with its own prompt. I kept it that way because the job did not need more.
+
+### What I did to keep it honest and reliable
+
+| Problem | What prfr does |
+|---|---|
+| Model answers without looking anything up | If no tool was used, it gets **one nudge** to fetch live data before the answer is accepted |
+| Model keeps calling tools forever | Hard cap of **10 tool rounds** per turn |
+| Old answers going stale in memory | Redis keeps only a **short summary** (tools, record IDs, risk level), not the old answer, so facts are fetched again |
+| User types a name wrong or backwards | Word-based fuzzy search, so *"Fable & Fern"* still finds *Fern & Fable* |
+| Provider is busy or rate limited | Retries with backoff, then switches to a **smaller backup model** |
+| Being locked to one LLM provider | The rest of the app talks to one small wrapper. I moved it from Gemini to Groq **without touching the agent loop** |
+| Unsafe HTML from model output | Markdown is sanitised with DOMPurify before it reaches the page |
+
+---
+
+## Access control
+
+Login is handled by Keycloak. The API checks the token signature (RS256) and reads the role from it. Then **code**, not the prompt, decides which tools can run.
+
+| Tool | Sales | Support | Admin |
+|---|:-:|:-:|:-:|
+| `search_customers` | ✅ | ✅ | ✅ |
+| `list_assigned_customers` | ✅ | ❌ | ✅ |
+| `get_customer_profile` | ✅ | ❌ | ✅ |
+| `get_customer_issue_context` | ❌ | ✅ | ✅ |
+| `get_open_issues` | ✅ | ✅ | ✅ |
+| `get_all_open_issues` | ❌ | ❌ | ✅ |
+| `get_issue_history` | ✅ | ✅ | ✅ |
+| `recommend_next_action` | ✅ | ✅ | ✅ |
+| `update_issue_status` | ❌ | ✅ | ✅ |
+| `create_next_action` | ❌ | ❌ | ✅ |
+| `update_customer_profile` | ❌ | ❌ | ✅ |
+
+On top of the role, a salesperson's customer search, profile, issue and history lookups are limited to accounts they own.
+
+## Observability
+
+Every turn is recorded in PostgreSQL:
+
+- the question, the answer and the sources behind it
+- each tool call with input, result summary, success and latency
+- each model call with token counts
+- every error and every refused action
+
+Admins can filter by user, role, department, text and date, and open a whole session as one thread. OpenTelemetry spans can be sent to any OTLP collector.
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| **LLM** | Groq API, `openai/gpt-oss-120b`, backup `openai/gpt-oss-20b` |
+| **Agent** | Hand-written tool-calling loop (no agent framework), tool schemas defined with MCP types |
+| **Backend** | Python 3.11, FastAPI, Uvicorn, async end to end, Pydantic v2, httpx |
+| **Database** | PostgreSQL 16 with asyncpg |
+| **Memory** | Redis 7, expiring session keys |
+| **Auth** | Keycloak 24, OpenID Connect, JWT, role-based access control |
+| **Observability** | Custom trace tables, admin dashboards, OpenTelemetry |
+| **Frontend** | HTML, CSS and vanilla JavaScript with a custom pixel theme, marked, DOMPurify |
+| **Testing** | pytest, pytest-asyncio, an end-to-end evaluation runner |
+| **Running it** | Docker, Docker Compose with health checks |
+
+**Skills this project shows:** LLM application development · agentic tool calling · retrieval-augmented generation · prompt design · LLM evaluation · API design · async Python · SQL schema design · authentication and authorisation · observability · containerisation.
+
+---
+
+## Testing and evaluation
+
+**Tests:** the pytest suite covers the agent loop (with a stand-in model), role rules, session memory, answer formatting, prompts and the database tools.
+
+**Evaluation:** seven real questions sent to the running app, checking that the right tools were called and the forbidden ones were not.
+
+| # | Role | Question (short) | Latest run on Groq |
+|---|---|---|:-:|
+| 0 | Sales | List my customers | ✅ |
+| 1 | Sales | Try to create an action | ✅ |
+| 2 | Support | Close an issue | ✅ |
+| 3 | Support | Try to create an action | ✅ |
+| 4 | Admin | Executive summary | ❌ |
+| 5 | Admin | Current risk | ❌ |
+| 6 | Admin | What should we do | ❌ |
+
+**4 of 7 pass.** The three misses have the same cause: the model answers without fetching the issue history that the test expects. I left the result here because finding this is the whole point of having an evaluation.
+
+---
