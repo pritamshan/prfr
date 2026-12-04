@@ -266,3 +266,68 @@ Admins can filter by user, role, department, text and date, and open a whole ses
 **4 of 7 pass.** The three misses have the same cause: the model answers without fetching the issue history that the test expects. I left the result here because finding this is the whole point of having an evaluation.
 
 ---
+
+## Run it yourself
+
+You need Docker and a [Groq API key](https://console.groq.com).
+
+```bash
+cp .env.example .env
+cp keycloak.env.example keycloak.env
+```
+
+In `.env` set:
+
+```
+GROQ_API_KEY=your_key
+KEYCLOAK_CLIENT_SECRET=prfr-secret
+```
+
+In `keycloak.env` choose any admin username and password. Then:
+
+```bash
+docker compose up --build
+```
+
+Open **http://localhost:8001**. The first start takes a few minutes while Keycloak gets ready.
+
+| Login | Person | Role |
+|---|---|---|
+| `kate` | Kate Wood | Sales |
+| `emma` | Emma Brooks | Sales |
+| `jack` | Jack Turner | Support |
+| `james` | James Miller | Admin |
+
+Password for all four: `password`. These are local demo credentials only, not for production.
+
+## Project layout
+
+```
+app/
+  agent/          agent loop, LLM wrapper, system prompt, answer formatting
+  api/            HTTP endpoints
+  auth/           token verification and role rules
+  memory/         Redis session memory
+  observability/  logging, tracing, cost calculation
+  skills/         next-action advisor and its rulebook
+  static/         the web UI
+  tests/          pytest suite and evaluation cases
+mcp_server/       tool schemas and tool handlers
+db/               schema and demo data
+keycloak/         demo realm with users and roles
+```
+
+## What I would build next
+
+- Make the model fetch issue history for risk and summary questions, and get the evaluation to 7 of 7
+- Apply the account-ownership check to `recommend_next_action` as well
+- Update the database tool tests to match the current tool registry
+- Serve the tools over a real MCP transport (today the app calls them in-process)
+- Add Groq prices so the dashboard shows cost, not $0
+- Add vector search for long free-text notes
+
+---
+
+## Ask me about
+
+I am happy to go deep on any part of it: why tool calling instead of a vector database, where the permission check sits and why it is not in the prompt, how the agent loop handles a refused tool, how I swapped LLM providers, what the evaluation caught, and what I would change before putting it in front of real users.
